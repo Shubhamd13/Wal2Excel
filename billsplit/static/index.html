@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bill Split</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧾</text></svg>">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">🧾 Bill Split <span class="muted">for Wal2Excel</span></div>
+    <nav class="tabs">
+      <button data-view="bills" class="tab active">Bills</button>
+      <button data-view="balances" class="tab">Balances</button>
+    </nav>
+    <div class="actions">
+      <button id="btn-import" class="btn" title="">Import from Downloads</button>
+      <label class="btn primary">Upload .xlsx<input id="file-input" type="file" accept=".xlsx" multiple hidden></label>
+      <button id="btn-blank" class="btn ghost">+ Blank bill</button>
+    </div>
+  </header>
+
+  <div id="toast" class="toast" hidden></div>
+  <div id="drop-overlay" class="drop-overlay" hidden>Drop ExtractedData.xlsx to import</div>
+
+  <main id="view-bills" class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-head">Your bills</div>
+      <ul id="bill-list" class="bill-list"></ul>
+      <div class="roster">
+        <div class="sidebar-head">Default people</div>
+        <p class="hint">New bills start with these people.</p>
+        <div id="roster-chips" class="chips"></div>
+        <form id="roster-form" class="inline-form">
+          <input id="roster-input" placeholder="Add name" autocomplete="off">
+          <button class="btn small">Add</button>
+        </form>
+      </div>
+    </aside>
+
+    <section id="bill-pane" class="pane">
+      <div id="empty-state" class="empty">
+        <h2>No bill selected</h2>
+        <p>Export an order with the Wal2Excel extension, then click <b>Import from Downloads</b>,
+          upload the <code>ExtractedData.xlsx</code>, or drag and drop it here.</p>
+      </div>
+
+      <div id="bill-view" hidden>
+        <div class="bill-head">
+          <input id="bill-name" class="title-input" aria-label="Bill name">
+          <div class="bill-meta">
+            <span id="bill-order" class="order-no"></span>
+            <label>Date <input id="bill-date" type="date"></label>
+            <label>Paid by <select id="bill-paid-by"></select></label>
+            <label class="check"><input id="bill-settled" type="checkbox"> Settled</label>
+            <a id="btn-export" class="btn small" href="#">Export split .xlsx</a>
+            <button id="btn-delete" class="btn small danger">Delete</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">People on this bill</div>
+          <div class="people-row">
+            <div id="people-chips" class="chips"></div>
+            <form id="person-form" class="inline-form">
+              <input id="person-input" placeholder="Add person" list="roster-list" autocomplete="off">
+              <datalist id="roster-list"></datalist>
+              <button class="btn small">Add</button>
+            </form>
+          </div>
+        </div>
+
+        <div id="summary" class="summary"></div>
+        <div id="unassigned-warning" class="warning" hidden></div>
+
+        <div class="card">
+          <div class="card-title row">
+            <span>Items</span>
+            <input id="item-filter" class="filter" placeholder="Filter items…" autocomplete="off">
+          </div>
+          <p class="hint">Click a name to include or exclude that person. Use <b>By count</b> to split unevenly, e.g. 3 apples for you and 4 for Sam (any ratio works: 1 and 2 means ⅓ and ⅔).
+            To make someone pay an exact amount, type it in their $ box (e.g. Sam $1.00). The rest is split between the others, and × removes the fixed amount.
+            <b>Equal</b> resets the row. Click a name in the header to toggle that person on every item shown.</p>
+          <div class="table-wrap">
+            <table id="items-table" class="items"></table>
+          </div>
+          <button id="btn-add-item" class="btn small ghost">+ Add item</button>
+        </div>
+
+        <details id="removed-card" class="card removed" hidden>
+          <summary><b>Removed items (<span id="removed-count">0</span>)</b> <span class="muted">· <span id="removed-total"></span> not counted in the split</span></summary>
+          <p class="hint">Items Walmart marked unavailable, and anything you removed. Restore puts an item back into the split.</p>
+          <div class="table-wrap"><table id="removed-table" class="items"></table></div>
+        </details>
+
+        <div class="card">
+          <div class="card-title">Tax, fees and discounts</div>
+          <p class="hint">Split by <b>Items' cost</b> shares a charge in proportion to what each person's items cost (good for tax); the toggles choose who's included.
+            Split by <b>Shares</b> uses the row's own shares: equal by default, or <b>By count</b> for an uneven split. Use a negative amount for discounts.</p>
+          <div class="table-wrap"><table id="extras-table" class="items extras"></table></div>
+          <button id="btn-add-extra" class="btn small ghost">+ Add charge</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Totals</div>
+          <div class="table-wrap"><table id="totals-table" class="totals"></table></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <main id="view-balances" class="pane balances" hidden>
+    <h2>Who owes whom</h2>
+    <p class="hint">Across all bills not marked <b>Settled</b>. Mark a bill settled once it's paid back.</p>
+    <div id="balances"></div>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

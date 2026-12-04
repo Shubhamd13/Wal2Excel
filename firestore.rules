@@ -1,0 +1,205 @@
+rules_version = '2';
+
+// CartSplit data model
+//   groups/{gid}                 { name, members: [uid], memberNames: {uid: name}, people: [name],
+//                                  createdBy, createdAt, joinCode?, personOf?: {uid: people name} }
+//   groups/{gid}/bills/{billId}  one bill (same shape as the old store.json bills), plus
+//                                approvals: {uid: {sig, at}}: who approved which split (see web/js/approval.js)
+//   groups/{gid}/payments/{id}   { from, to, amount, date, note, settled, created_by, created_at,
+//                                confirmed_by?, confirmed_at? }: money paid back between people,
+//                                counted in Balances once the person paid confirms it, until settled
+//   groups/{gid}/invites/{code}  { createdBy, createdAt, expiresAt, groupName?, inviterName? };
+//                                the doc id is the secret code
+//
+// Only members can see or change a household. Someone joins by presenting an unexpired invite
+// code, and can only add themselves. Whoever holds an invite code can read that one invite (the
+// household name and inviter), so the link can say what it's for before they join.
+// The owner (`createdBy`) can remove other members; when the owner leaves, ownership passes on.
+// Anyone signed in can create households of their own, as many as they like.
+// Each member approves bills and confirms payments only as themselves.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function uid() { return request.auth.uid; }
+    function groupDoc(gid) { return /databases/$(database)/documents/groups/$(gid); }
+    function isMember(gid) { return signedIn() && uid() in get(groupDoc(gid)).data.members; }
+    // The name on bills the signed-in member picked as theirs, or null.
+    function myName(gid) { return get(groupDoc(gid)).data.get('personOf', {}).get(uid(), null); }
+
+    function validGroupFields(d) {
+      return d.name is string && d.name.size() > 0 && d.name.size() <= 80
+        && d.people is list && d.people.size() <= 50
+        && d.memberNames is map
+        && d.members is list && d.members.size() <= 50
+        && (!('personOf' in d) || d.personOf is map);
+    }
+
+    match /groups/{gid} {
+      // Also allows the query `where("members", "array-contains", uid)`.
+      allow read: if signedIn() && uid() in resource.data.members;
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['name', 'members', 'memberNames', 'people', 'createdBy', 'createdAt'])
+        && request.resource.data.members == [uid()]
+        && request.resource.data.createdBy == uid()
+        && request.resource.data.memberNames.keys().hasOnly([uid()])
+        && validGroupFields(request.resource.data);
+
+      allow update: if signedIn() && validGroupFields(request.resource.data) && (
+        memberEdit() || leaving() || joining() || ownerRemoving()
+      );
+
+      allow delete: if false;
+
+      function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+      function onlyOwnName() {
+        return request.resource.data.memberNames.diff(resource.data.memberNames).affectedKeys().hasOnly([uid()]);
+      }
+
+      // A member renames the household, edits the default people, changes their own display name,
+      // or picks which people name is them.
+      function memberEdit() {
+        return uid() in resource.data.members
+          && changed().hasOnly(['name', 'people', 'memberNames', 'personOf'])
+          && onlyOwnName()
+          && onlyOwnPerson();
+      }
+      // Each member sets only their own entry, and can't take a name another member already has.
+      function onlyOwnPerson() {
+        let before = resource.data.get('personOf', {});
+        let after = request.resource.data.get('personOf', {});
+        return after.diff(before).affectedKeys().hasOnly([uid()])
+          && (!(uid() in after) || (
+            after[uid()] is string && after[uid()].size() > 0 && after[uid()].size() <= 80
+            && (after[uid()] == before.get(uid(), null) || !(after[uid()] in before.values()))));
+      }
+      // Leaving or being removed frees the name: the only personOf change allowed is dropping `who`.
+      function personOfDropsOnly(who) {
+        let before = resource.data.get('personOf', {});
+        let d = request.resource.data.get('personOf', {}).diff(before);
+        return d.addedKeys().size() == 0 && d.changedKeys().size() == 0
+          && d.removedKeys().hasOnly(who);
+      }
+
+      // A member removes only themselves. An owner who leaves may hand ownership to a remaining member.
+      function leaving() {
+        let owner = request.resource.data.createdBy;
+        return uid() in resource.data.members
+          && changed().hasOnly(['members', 'memberNames', 'createdBy', 'personOf'])
+          && request.resource.data.members == resource.data.members.removeAll([uid()])
+          && onlyOwnName()
+          && personOfDropsOnly([uid()])
+          && (owner == resource.data.createdBy
+              || (resource.data.createdBy == uid() && owner in request.resource.data.members));
+      }
+
+      // The owner removes other members (never themselves; they leave instead).
+      function ownerRemoving() {
+        let names = request.resource.data.memberNames.diff(resource.data.memberNames);
+        return resource.data.createdBy == uid()
+          && uid() in request.resource.data.members
+          && changed().hasOnly(['members', 'memberNames', 'personOf'])
+          && resource.data.members.hasAll(request.resource.data.members)
+          && names.addedKeys().size() == 0 && names.changedKeys().size() == 0
+          && personOfDropsOnly(resource.data.members.removeAll(request.resource.data.members));
+      }
+
+      // A non-member adds only themselves, presenting a valid invite code in `joinCode`.
+      function joining() {
+        let code = request.resource.data.joinCode;
+        let invite = /databases/$(database)/documents/groups/$(gid)/invites/$(code);
+        return !(uid() in resource.data.members)
+          && changed().hasOnly(['members', 'memberNames', 'joinCode'])
+          && code is string
+          && request.resource.data.members == resource.data.members.concat([uid()])
+          && onlyOwnName()
+          && exists(invite)
+          && get(invite).data.expiresAt > request.time;
+      }
+
+      match /bills/{billId} {
+        allow read, delete: if isMember(gid);
+        allow create: if isMember(gid) && validBill() && !('approvals' in request.resource.data);
+        // Editing a bill never touches approvals: they say which split each member agreed to, and
+        // the app stops counting an approval once the amounts change.
+        allow update: if isMember(gid) && (
+          (validBill() && !billChanged().hasAny(['approvals'])) || approving()
+        );
+
+        function validBill() {
+          return request.resource.data.name is string
+            && request.resource.data.people is list
+            && request.resource.data.items is list
+            && request.resource.data.extras is list
+            && request.resource.data.updated_by == uid();
+        }
+        function billChanged() { return request.resource.data.diff(resource.data).affectedKeys(); }
+        // A member adds, replaces or withdraws only their own approval, stamped with the server time.
+        function approving() {
+          let before = resource.data.get('approvals', {});
+          let after = request.resource.data.get('approvals', {});
+          return billChanged().hasOnly(['approvals'])
+            && after is map
+            && after.diff(before).affectedKeys().hasOnly([uid()])
+            && (!(uid() in after) || (
+              after[uid()] is map && after[uid()].keys().hasOnly(['sig', 'at'])
+              && after[uid()].sig is string && after[uid()].sig.size() > 0 && after[uid()].sig.size() <= 8000
+              && after[uid()].at == request.time));
+        }
+      }
+
+      match /payments/{pid} {
+        allow read: if isMember(gid);
+        allow create: if isMember(gid)
+          && request.resource.data.keys().hasOnly(['from', 'to', 'amount', 'date', 'note', 'settled', 'created_by', 'created_at'])
+          && request.resource.data.from is string && request.resource.data.from.size() > 0 && request.resource.data.from.size() <= 80
+          && request.resource.data.to is string && request.resource.data.to.size() > 0 && request.resource.data.to.size() <= 80
+          && request.resource.data.from != request.resource.data.to
+          && request.resource.data.amount is number
+          && request.resource.data.amount > 0 && request.resource.data.amount < 1000000
+          && request.resource.data.date is string && request.resource.data.date.size() == 10
+          && request.resource.data.note is string && request.resource.data.note.size() <= 200
+          && request.resource.data.settled == false
+          && request.resource.data.created_by == uid();
+        // After a payment is recorded only two things change: the person paid confirms it, and
+        // it's marked settled once everyone is square.
+        allow update: if isMember(gid) && (
+          (paymentChanged().hasOnly(['settled']) && request.resource.data.settled is bool)
+          || (paymentChanged().hasOnly(['confirmed_by', 'confirmed_at'])
+              && request.resource.data.confirmed_by == uid()
+              && request.resource.data.confirmed_at == request.time
+              && myName(gid) == resource.data.to)
+        );
+        // Whoever recorded it, or either person in it, can take back an open payment (e.g. the
+        // person paid says it never arrived). Settled payments stay as history.
+        allow delete: if isMember(gid) && resource.data.settled == false && (
+          resource.data.created_by == uid() || myName(gid) in [resource.data.from, resource.data.to]
+        );
+
+        function paymentChanged() { return request.resource.data.diff(resource.data).affectedKeys(); }
+      }
+
+      match /invites/{code} {
+        // Knowing the 24-character random code is the permission to see this one invite.
+        allow get: if true;
+        allow list, delete: if isMember(gid);
+        allow create: if isMember(gid)
+          && code.size() >= 20
+          && request.resource.data.keys().hasOnly(['createdBy', 'createdAt', 'expiresAt', 'groupName', 'inviterName'])
+          && (!('groupName' in request.resource.data)
+              || (request.resource.data.groupName is string && request.resource.data.groupName.size() <= 80))
+          && (!('inviterName' in request.resource.data)
+              || (request.resource.data.inviterName is string && request.resource.data.inviterName.size() <= 80))
+          && request.resource.data.createdBy == uid()
+          && request.resource.data.expiresAt is timestamp
+          && request.resource.data.expiresAt <= request.time + duration.value(31, 'd');
+        allow update: if false;
+      }
+    }
+
+    // Anything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,64 +1,39 @@
+const statusEl = document.getElementById("status");
+const setStatus = (msg, isError = false) => {
+  statusEl.textContent = msg;
+  statusEl.className = isError ? "error" : "";
+};
 
+document.getElementById("extract").addEventListener("click", async () => {
+  setStatus("Extracting…");
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab) throw new Error("No active tab found.");
 
-document.getElementById('extract').addEventListener('click', () => {
-	// Get the current active tab in the window
-	chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-	  if (tabs.length > 0) {
-		const tabId = tabs[0].id; // Get the ID of the active tab
-		chrome.scripting.executeScript(
-            {
-                target: { tabId: tabId },
-                files: ['libs/xlsx.mini.min.js'],
-            },
-            () => {
-		chrome.scripting.executeScript(
-		  {
-			target: { tabId: tabId, allFrames: true }, // Use the valid tabId here
-			func: function() {
-				function extractAndDownload() {
-				console.log("Extracting...");
-				const productContainers = document.querySelectorAll('[data-testid="itemtile-stack"]');
-				const data = [];
+    // Run only in the top frame so we get exactly one result (and one download).
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: wal2excelExtract,
+    });
+    const data = injection?.result;
+    if (!data) throw new Error("No order items found. Open a Walmart order details page and try again.");
 
-				productContainers.forEach(container => {
-					const nameElem = container.querySelector('[data-testid="productName"] span');
-					const qtyElem = container.querySelector('[data-testid="itemtile-stack"] .bill-item-quantity');
-					const priceElem = container.querySelector('[data-testid="line-price"] span');
+    const wb = wal2excelBuildWorkbook(data);
+    const bytes = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+    const url = URL.createObjectURL(
+      new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" })
+    );
+    await chrome.downloads.download({ url, filename: wal2excelFilename(data), conflictAction: "overwrite" });
 
-					const productName = nameElem ? nameElem.textContent.trim() : null;
-					const quantity = qtyElem ? qtyElem.textContent.replace('Qty', '').trim() : null;
-					const price = priceElem ? priceElem.textContent.trim() : null;
-
-					if (productName && quantity && price) {
-						data.push({ Product: productName, Quantity: quantity, Price: price });
-					}
-				});
-
-				console.log("Extracted data:", data);
-					if (data.length > 0) {
-					  // Create an Excel file
-					  const wb = XLSX.utils.book_new();
-					  const ws = XLSX.utils.json_to_sheet(data);
-					  XLSX.utils.book_append_sheet(wb, ws, 'ExtractedData');
-				  
-					  // Generate and trigger download
-					  XLSX.writeFile(wb, 'ExtractedData.xlsx');
-					} else {
-					  alert('No data found to extract!');
-					}
-				  }
-				extractAndDownload()
-			},
-		  },
-		  () => console.log('Data extraction script executed')
-		);
-		}
-		)
-	  } else {
-		console.error('No active tab found!');
-	  }
-	});
-  });
-  
-
-  
+    const total = data.charges.find((c) => c.Type === "total");
+    setStatus(
+      `Saved ${data.items.length} items` +
+        (data.unavailable.length ? ` (${data.unavailable.length} unavailable left out)` : "") +
+        (total ? ` · total $${total.Amount.toFixed(2)}` : "") +
+        (data.source === "page scrape" ? " · taxes/fees/date not captured (reload the order page and try again)" : "")
+    );
+  } catch (e) {
+    console.error(e);
+    setStatus(e.message || String(e), true);
+  }
+});

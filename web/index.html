@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>CartSplit</title>
+  <meta name="description" content="Split a grocery order between housemates, item by item.">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <!-- Home-screen app on iPhone / iPad (Share → Add to Home Screen) -->
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="CartSplit">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#eef2f8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0a0f16" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="style.css">
+  <!-- The app's modules, fetched in parallel instead of one import at a time. The Excel library
+       (vendor/xlsx.mini.min.js) is loaded only when importing or exporting; see js/import.js. -->
+  <link rel="modulepreload" href="js/core.js">
+  <link rel="modulepreload" href="js/db.js">
+  <link rel="modulepreload" href="js/split.js">
+  <link rel="modulepreload" href="js/approval.js">
+  <link rel="modulepreload" href="js/parse.js">
+  <link rel="modulepreload" href="js/export.js">
+  <link rel="modulepreload" href="js/bill-view.js">
+  <link rel="modulepreload" href="js/balances.js">
+  <link rel="modulepreload" href="js/household.js">
+  <link rel="modulepreload" href="js/import.js">
+  <link rel="modulepreload" href="js/layout.js">
+  <script type="module" src="js/app.js"></script>
+  <script>
+    // If the app script never starts (blocked or failed download), say so instead of "Loading…" forever.
+    window.__bootTimer = setTimeout(() => {
+      document.getElementById("loading-msg").textContent = "CartSplit couldn't start. Check your connection or ad blocker, then reload.";
+      document.getElementById("loading-help").hidden = false;
+    }, 20000);
+    // Offline support for the installed app. Skipped on localhost so the emulator setup stays simple.
+    if ("serviceWorker" in navigator && !["localhost", "127.0.0.1"].includes(location.hostname)) {
+      addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(console.error));
+    }
+  </script>
+</head>
+<body>
+  <!-- Shown until Firebase has loaded and we know who is signed in. -->
+  <div id="toast" class="toast" hidden></div>
+
+  <div id="screen-loading" class="screen">
+    <div class="screen-card">
+      <div class="brand big">🧾 CartSplit</div>
+      <p id="loading-msg" class="muted">Loading…</p>
+      <div id="loading-help" class="stack" hidden>
+        <button class="btn primary" onclick="location.reload()">Reload</button>
+        <button class="btn ghost small" data-action="signout">Sign out</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="screen-signin" class="screen" hidden>
+    <div class="screen-card">
+      <div class="brand big">🧾 CartSplit</div>
+      <p>Split a grocery order between housemates, item by item.</p>
+      <p id="signin-join-note" class="invite-note" hidden>Sign in to join the household you were invited to.</p>
+      <button id="btn-signin" class="btn primary big">Sign in with Google</button>
+      <p id="signin-emulator" class="hint" hidden>Local emulator: sign-in uses fake test accounts.</p>
+    </div>
+  </div>
+
+  <div id="screen-invite" class="screen" hidden>
+    <div class="screen-card">
+      <div class="brand big">🧾 CartSplit</div>
+      <h2 id="invite-title">You're invited</h2>
+      <p id="invite-text"></p>
+      <p id="invite-hint" class="hint">Members can see and edit every bill in the household.</p>
+      <div class="stack center">
+        <button id="invite-join" class="btn primary big">Join household</button>
+        <button id="invite-decline" class="btn ghost">Not now</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="screen-onboard" class="screen" hidden>
+    <div class="screen-card">
+      <div class="brand big">🧾 CartSplit</div>
+      <h2>Create your household</h2>
+      <p class="hint">A household is the group that shares bills. After creating it, send an invite link to the people you split with.</p>
+      <form id="onboard-form" class="stack">
+        <label>Household name <input id="onboard-name" placeholder="e.g. Apartment 4B" maxlength="80" required></label>
+        <label>People who split bills <input id="onboard-people" placeholder="e.g. Alex, Sam" autocomplete="off"></label>
+        <p class="hint">Separate names with commas, e.g. <b>Alex, Sam</b>. These are the names you click on each item to split it, and they don't need accounts. You can add more names later.</p>
+        <button class="btn primary">Create household</button>
+      </form>
+      <p class="hint">Were you invited? Open the invite link you were sent. You can belong to several households, and create more later.</p>
+      <button class="btn ghost small" data-action="signout">Sign out</button>
+    </div>
+  </div>
+
+  <div id="screen-app" hidden>
+  <header class="topbar">
+    <div class="brand">🧾 CartSplit</div>
+    <select id="group-select" class="group-select" aria-label="Household"></select>
+    <nav class="tabs" data-active="bills">
+      <button data-view="bills" class="tab active"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21z"/><path d="M9 8h6M9 12h6M9 16h3"/></svg><span>Bills</span><span id="badge-bills" class="tab-badge" hidden></span></button>
+      <button data-view="balances" class="tab"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14l-3-3M20 16H6l3 3"/></svg><span>Balances</span><span id="badge-balances" class="tab-badge" hidden></span></button>
+    </nav>
+    <div class="actions">
+      <label class="btn primary">Upload .xlsx<input id="file-input" type="file" accept=".xlsx,.json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/json" multiple hidden></label>
+      <button class="btn ghost js-blank">+ Blank bill</button>
+      <button id="btn-household" class="btn ghost" title="Household, invites and account">
+        <img id="user-photo" class="avatar" alt="" hidden><span>Household</span>
+      </button>
+    </div>
+  </header>
+
+  <div id="emulator-banner" class="banner" hidden>Local emulator: data here is for testing and is wiped when the emulator stops.</div>
+  <div id="install-banner" class="install-banner" hidden>
+    <span id="install-text"></span>
+    <button id="install-go" class="btn small primary" hidden>Install</button>
+    <button id="install-dismiss" class="icon-btn" aria-label="Dismiss">×</button>
+  </div>
+  <div id="drop-overlay" class="drop-overlay" hidden>Drop a Walmart-Order .xlsx to import</div>
+
+  <main id="view-bills" class="layout">
+    <aside class="sidebar">
+      <div class="mobile-actions">
+        <label for="file-input" class="btn primary">Upload .xlsx</label>
+        <button class="btn ghost js-blank">+ Blank bill</button>
+      </div>
+      <div class="sidebar-head">Bills</div>
+      <ul id="bill-list" class="bill-list"></ul>
+      <div class="roster">
+        <div class="sidebar-head">Default people</div>
+        <p class="hint">New bills start with these people. Shared with your household.</p>
+        <div id="roster-chips" class="chips"></div>
+        <form id="roster-form" class="inline-form">
+          <input id="roster-input" placeholder="Add name" autocomplete="off">
+          <button class="btn small">Add</button>
+        </form>
+      </div>
+    </aside>
+
+    <section id="bill-pane" class="pane">
+      <div id="empty-state" class="empty">
+        <h2>No bill selected</h2>
+        <p>Export an order with the Wal2Excel extension, then click <b>Upload .xlsx</b> or drag and drop the
+          <code>Walmart-Order-….xlsx</code> file here.</p>
+      </div>
+
+      <div id="bill-view" hidden>
+        <div class="bill-head">
+          <button id="btn-back" class="back-btn" type="button">‹ Bills</button>
+          <div class="bill-title-row">
+            <input id="bill-name" class="title-input" aria-label="Bill name">
+            <div class="bill-actions">
+              <button id="bill-settled" type="button" class="btn settle-toggle" aria-pressed="false"
+                title="Settled bills are left out of Balances"></button>
+              <button id="btn-export" type="button" class="btn" title="Download this split as an Excel file">
+                <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/></svg>Export
+              </button>
+              <button id="btn-delete" type="button" class="btn icon-only danger" title="Delete bill" aria-label="Delete bill">
+                <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="bill-meta">
+            <label>Date <input id="bill-date" type="date"></label>
+            <label>Paid by <select id="bill-paid-by"></select></label>
+            <div class="meta-info">
+              <span id="bill-order" class="order-no"></span>
+              <span id="bill-updated"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">People on this bill</div>
+          <div class="people-row">
+            <div id="people-chips" class="chips"></div>
+            <form id="person-form" class="inline-form">
+              <input id="person-input" placeholder="Add person" list="roster-list" autocomplete="off">
+              <datalist id="roster-list"></datalist>
+              <button class="btn small">Add</button>
+            </form>
+          </div>
+        </div>
+
+        <div id="summary" class="summary"></div>
+        <div id="approval" class="card approval" hidden></div>
+        <div id="unassigned-warning" class="warning" hidden></div>
+
+        <div class="card">
+          <div class="card-title row">
+            <span>Items</span>
+            <input id="item-filter" class="filter" placeholder="Filter items…" autocomplete="off">
+          </div>
+          <p class="hint">Click a name to include or exclude that person. Use <b>By count</b> to split unevenly, e.g. 3 apples for you and 4 for Sam (any ratio works: 1 and 2 means ⅓ and ⅔).
+            To make someone pay an exact amount, type it in their $ box (e.g. Sam $1.00). The rest is split between the others, and × removes the fixed amount.
+            <b>Equal</b> resets the row. Click a name in the header to toggle that person on every item shown.</p>
+          <div class="table-wrap">
+            <table id="items-table" class="items"></table>
+          </div>
+          <button id="btn-add-item" class="btn small ghost">+ Add item</button>
+        </div>
+
+        <details id="removed-card" class="card removed" hidden>
+          <summary><b>Removed items (<span id="removed-count">0</span>)</b> <span class="muted">· <span id="removed-total"></span> not counted in the split</span></summary>
+          <p class="hint">Items Walmart marked unavailable, and anything you removed. Restore puts an item back into the split.</p>
+          <div class="table-wrap"><table id="removed-table" class="items"></table></div>
+        </details>
+
+        <div class="card">
+          <div class="card-title">Tax, fees and discounts</div>
+          <p class="hint">Split by <b>Items' cost</b> shares a charge in proportion to what each person's items cost (good for tax); the toggles choose who's included.
+            Split by <b>Shares</b> uses the row's own shares: equal by default, or <b>By count</b> for an uneven split. Use a negative amount for discounts.</p>
+          <div class="table-wrap"><table id="extras-table" class="items extras"></table></div>
+          <button id="btn-add-extra" class="btn small ghost">+ Add charge</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Totals</div>
+          <div class="table-wrap"><table id="totals-table" class="totals"></table></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <main id="view-balances" class="pane balances" hidden>
+    <h2>Who owes whom</h2>
+    <p class="hint">Counts every open bill that everyone on it has approved, minus payments the person paid has confirmed.</p>
+    <div id="balances"></div>
+  </main>
+  </div>
+
+  <dialog id="household-dialog" class="dialog">
+    <header class="dialog-head">
+      <h2>Household</h2>
+      <form method="dialog"><button class="icon-btn dialog-x" aria-label="Close">×</button></form>
+    </header>
+    <div class="dialog-body">
+      <label class="stack">Name <input id="hh-name" maxlength="80"></label>
+      <div class="sidebar-head">Members (can see and edit every bill)</div>
+      <ul id="hh-members" class="member-list"></ul>
+      <p id="hh-owner-hint" class="hint" hidden>As the owner, you can remove members. Removing someone also cancels any invite links that haven't been used.</p>
+
+      <div class="sidebar-head">Your name on bills</div>
+      <p class="hint">Which name on bills is you? You approve bills under this name, and Balances says "you owe" and "owes you". Each member picks their own.</p>
+      <select id="hh-me" aria-label="Your name on bills"></select>
+
+      <div class="sidebar-head">Invite someone</div>
+      <p class="hint">Creates a link that works for 7 days. Whoever opens it sees the household's name and your name, and joins after signing in and confirming.</p>
+      <button id="hh-invite" class="btn small">Create invite link</button>
+      <div id="hh-invite-out" class="invite-out" hidden>
+        <input id="hh-invite-link" readonly>
+        <button id="hh-invite-copy" class="btn small">Copy</button>
+      </div>
+
+      <div class="sidebar-head">Your households</div>
+      <p class="hint">You can be in several households, such as your flat and a trip with friends, and create your own any time.</p>
+      <ul id="hh-groups" class="member-list group-list"></ul>
+      <button id="hh-new" class="btn small">+ New household</button>
+
+      <div class="sidebar-head">More</div>
+      <div class="dialog-actions">
+        <button id="hh-install" class="btn small primary" hidden>Install app</button>
+        <label class="btn small ghost" title="Import bills from the old local app's billsplit/data/store.json">Import old store.json<input id="hh-import" type="file" accept=".json" hidden></label>
+        <button id="hh-leave" class="btn small danger">Leave household</button>
+        <button class="btn small" data-action="signout">Sign out</button>
+      </div>
+      <p id="hh-account" class="hint"></p>
+    </div>
+  </dialog>
+
+  <dialog id="newhh-dialog" class="dialog">
+    <header class="dialog-head">
+      <h2>New household</h2>
+      <form method="dialog"><button class="icon-btn dialog-x" aria-label="Close">×</button></form>
+    </header>
+    <form id="newhh-form" class="dialog-body stack">
+      <p class="hint">A household is a group that shares bills, like your flat or a weekend trip. You'll be its owner, and can invite people once it's created. Your other households stay as they are.</p>
+      <label>Household name <input id="newhh-name" placeholder="e.g. Ski trip" maxlength="80" required autocomplete="off"></label>
+      <label>People who split bills <input id="newhh-people" placeholder="e.g. Alex, Sam" autocomplete="off"></label>
+      <p class="hint">Separate names with commas. These are the names you click on each item, and they don't need accounts.</p>
+      <div class="dialog-actions form-actions">
+        <button type="button" id="newhh-cancel" class="btn">Cancel</button>
+        <button id="newhh-create" class="btn primary">Create household</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="whoami-dialog" class="dialog">
+    <header class="dialog-head"><h2>Which name is you?</h2></header>
+    <div class="dialog-body">
+      <p id="whoami-text" class="hint"></p>
+      <div id="whoami-choices"></div>
+      <form id="whoami-form" class="inline-form whoami-new">
+        <input id="whoami-new" placeholder="My name isn't listed" maxlength="80" autocomplete="off" aria-label="Your name">
+        <button class="btn small">Add me</button>
+      </form>
+      <div class="dialog-actions form-actions">
+        <button type="button" id="whoami-later" class="btn ghost">Later</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="payment-dialog" class="dialog">
+    <header class="dialog-head">
+      <h2>Record a payment</h2>
+      <form method="dialog"><button class="icon-btn dialog-x" aria-label="Close">×</button></form>
+    </header>
+    <form id="payment-form" class="dialog-body stack">
+      <div class="form-row">
+        <label>From <select id="pay-from" required></select></label>
+        <label>To <select id="pay-to" required></select></label>
+      </div>
+      <div class="form-row">
+        <label>Amount ($) <input id="pay-amount" type="number" inputmode="decimal" min="0.01" step="0.01" required></label>
+        <label>Date paid <input id="pay-date" type="date" required></label>
+      </div>
+      <p id="pay-owed" class="hint pay-hint"></p>
+      <label>Note <input id="pay-note" maxlength="200" placeholder="Optional, e.g. Venmo" autocomplete="off"></label>
+      <div class="dialog-actions form-actions">
+        <button type="button" id="pay-cancel" class="btn">Cancel</button>
+        <button class="btn primary">Save payment</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

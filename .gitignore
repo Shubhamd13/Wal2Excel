@@ -1,0 +1,16 @@
+billsplit/data/
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+.firebase/
+*-debug.log
+
+# Personal data: never commit
+# Saved Walmart pages and order exports contain names, addresses, phone numbers and order numbers.
+Smaple page/
+Sample page/
+ExtractedData*.xlsx
+Walmart-Order-*.xlsx
+# The Firebase project ID can contain your name; each developer runs `firebase use --add`.
+.firebaserc

@@ -1,0 +1,16 @@
+{
+  "name": "cartsplit",
+  "private": true,
+  "type": "module",
+  "description": "Wal2Excel Chrome extension + CartSplit bill-splitting web app (Firebase).",
+  "scripts": {
+    "test": "node --test tests/parity.test.mjs tests/balances.test.mjs tests/approval.test.mjs",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-cartsplit \"node --test tests/rules.test.mjs\"",
+    "dev": "firebase emulators:start --project demo-cartsplit",
+    "deploy": "firebase deploy --only hosting,firestore"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "6.0.0",
+    "firebase": "13.2.0"
+  }
+}
